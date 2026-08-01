@@ -1,0 +1,15 @@
+.pio/
+.vscode/
+*.o
+*.elf
+*.bin
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+.DS_Store
+Thumbs.db
+
+secrets.h
