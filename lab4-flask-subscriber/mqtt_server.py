@@ -1,0 +1,40 @@
+from flask import Flask
+import paho.mqtt.client as mqtt
+import json
+
+app = Flask(__name__)
+
+sensor_data = {}
+
+
+def on_connect(client, userdata, flags, rc):
+    print("Connected to MQTT Broker with code: " + str(rc))
+    client.subscribe("esp32/21145124/data")
+
+
+# Overwrites sensor_data with the latest reading each time a message arrives
+def on_message(client, userdata, msg):
+    global sensor_data
+    payload = msg.payload.decode()
+    print(f"Message received: {payload}")
+    try:
+        sensor_data = json.loads(payload)
+    except json.JSONDecodeError:
+        print("Invalid JSON received")
+
+
+client = mqtt.Client()
+client.on_connect = on_connect
+client.on_message = on_message
+
+client.connect("localhost", 1883, 60)
+client.loop_start()
+
+
+@app.route('/')
+def index():
+    return sensor_data
+
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)
