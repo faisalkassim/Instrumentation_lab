@@ -5,6 +5,7 @@ import plotly.graph_objs as go
 import paho.mqtt.client as mqtt
 import json
 from collections import deque
+from datetime import datetime
 
 # Rolling buffers, last 20 readings per sensor
 temperature_data = deque(maxlen=20)
@@ -26,7 +27,9 @@ def on_message(client, userdata, msg):
     humidity_data.append(payload.get("humidity"))
     light_data.append(payload.get("Light"))
     distance_data.append(payload.get("distance"))
-    time_data.append(len(time_data) + 1)
+    now = datetime.now().strftime("%H:%M:%S")
+    time_data.append(now)
+    print(f"[{now}] Received: {payload}")
 
 
 mqtt_client = mqtt.Client()
