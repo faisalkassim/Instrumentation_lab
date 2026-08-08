@@ -7,6 +7,17 @@ import json
 from collections import deque
 from datetime import datetime
 
+
+# Simple moving average, smooths out noise on the Light and Distance readings
+def moving_average(data, window=3):
+    data = list(data)
+    if len(data) < window:
+        return data
+    return [
+        sum(data[max(0, i - window + 1):i + 1]) / len(data[max(0, i - window + 1):i + 1])
+        for i in range(len(data))
+    ]
+
 # Rolling buffers, last 20 readings per sensor
 temperature_data = deque(maxlen=20)
 humidity_data = deque(maxlen=20)
@@ -86,14 +97,14 @@ def update_graphs(n):
     fig2.update_layout(title='Humidity (%)', xaxis_title='Time', yaxis_title='%',
                         plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
 
-    fig3 = go.Figure(data=[go.Scatter(y=list(light_data), x=list(time_data),
+    fig3 = go.Figure(data=[go.Scatter(y=moving_average(light_data), x=list(time_data),
                                        mode='lines+markers', line=dict(color='#f39c12'))])
-    fig3.update_layout(title='Light Intensity', xaxis_title='Time', yaxis_title='Analog Value',
+    fig3.update_layout(title='Light Intensity (smoothed)', xaxis_title='Time', yaxis_title='Analog Value',
                         plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
 
-    fig4 = go.Figure(data=[go.Scatter(y=list(distance_data), x=list(time_data),
+    fig4 = go.Figure(data=[go.Scatter(y=moving_average(distance_data), x=list(time_data),
                                        mode='lines+markers', line=dict(color='#2ecc71'))])
-    fig4.update_layout(title='Distance (cm)', xaxis_title='Time', yaxis_title='cm',
+    fig4.update_layout(title='Distance (cm, smoothed)', xaxis_title='Time', yaxis_title='cm',
                         plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
 
     return fig1, fig2, fig3, fig4
