@@ -1,0 +1,471 @@
+\documentclass[12pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{caption}
+
+% Visible placeholder box for photos not yet inserted.
+% Once you have the real image: delete the \photoplaceholder{...} line
+% and uncomment the \includegraphics line directly above it.
+\newcommand{\photoplaceholder}[1]{%
+  \fbox{\begin{minipage}{0.85\textwidth}
+    \centering \vspace{1.5cm}
+    \textit{[INSERT PHOTO HERE: #1]}
+    \vspace{1.5cm}
+  \end{minipage}}%
+}
+
+\definecolor{codebg}{rgb}{0.95,0.95,0.95}
+\definecolor{codegreen}{rgb}{0,0.5,0}
+\definecolor{codepurple}{rgb}{0.5,0,0.5}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+
+\lstdefinestyle{codestyle}{
+    backgroundcolor=\color{codebg},
+    commentstyle=\color{codegray},
+    keywordstyle=\color{blue},
+    stringstyle=\color{codegreen},
+    numberstyle=\tiny\color{codegray},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single
+}
+\lstset{style=codestyle}
+
+\title{\textbf{Combined Lab Report: MQTT-Based IoT Sensor Network with ESP32 and Flask} \\
+\large Lab Sessions 2, 3, and 4}
+\author{GROUP 16 \\ Computer Engineering, KNUST}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report documents three linked laboratory sessions that together build a complete IoT sensor pipeline: publishing sensor data from an ESP32 microcontroller to a local MQTT broker (Lab 2), extending the firmware to publish multiple sensors as a structured JSON payload (Lab 3), and building a Python Flask web server that subscribes to the MQTT topic and displays the live data in a browser (Lab 4). The sessions are presented sequentially since each builds directly on the hardware and software configuration of the previous one.
+\end{abstract}
+
+\noindent\textbf{A note on code presentation:} rather than including screenshots of our code editor, we chose to typeset all code directly in this report as formatted listings, since we found this format significantly more readable than photographs of a screen. The complete, runnable source code for every lab is available in our GitHub repository, linked in Section~\ref{sec:coderepo} below; we did not consider it necessary to additionally include code screenshots given that the repository link provides direct access to the actual files.
+
+\addcontentsline{toc}{section}{Group Members}
+\section*{Group Members}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Name} & \textbf{Index Number} \\
+\midrule
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+The overall goal across these three sessions was to build a working, end-to-end IoT telemetry pipeline: an ESP32 microcontroller reading physical sensors, publishing readings over MQTT to a locally hosted Mosquitto broker, and a Python-based web server subscribing to that data for display. This mirrors a typical real-world IoT architecture where edge devices publish to a broker and backend services consume that data for storage, visualization, or further processing.
+
+\section{Lab Session 2: Setting Up MQTT with ESP32 and Local Broker}
+
+\subsection{Objectives}
+\begin{itemize}
+    \item Understand how the MQTT publish/subscribe protocol works.
+    \item Set up a local MQTT broker using Mosquitto.
+    \item Configure an ESP32 to publish sensor data to an MQTT topic.
+    \item Monitor published data using an MQTT client tool (MQTT Explorer).
+\end{itemize}
+
+\subsection{Theory}
+MQTT (Message Queuing Telemetry Transport) is a lightweight publish/subscribe messaging protocol suited to constrained IoT devices. A \textbf{broker} routes messages between \textbf{publishers} (e.g. the ESP32) and \textbf{subscribers} (e.g. a Flask server or MQTT client). Messages are organized under hierarchical \textbf{topics} such as \texttt{esp32/sensors/temperature}. The broker used in this project, Mosquitto, is an open-source broker that listens on port 1883 by default.
+
+\subsection{Circuit Setup}
+For this session, a single DHT11 temperature/humidity sensor was connected to the ESP32:
+\begin{itemize}
+    \item DHT11 VCC $\rightarrow$ 3.3V
+    \item DHT11 GND $\rightarrow$ GND
+    \item DHT11 DATA $\rightarrow$ GPIO4
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{lab2setup.jpg}
+    \caption{Physical circuit setup: ESP32 connected to the DHT11 sensor.}
+    \label{fig:lab2setup}
+\end{figure}
+
+\subsection{Broker Setup}
+Mosquitto was installed and run locally on Windows via the standalone executable, launched with a configuration file enabling anonymous connections and a listener on port 1883:
+\begin{lstlisting}[language=bash, caption={Mosquitto configuration additions}]
+listener 1883
+allow_anonymous true
+\end{lstlisting}
+
+The broker was started with:
+\begin{lstlisting}[language=bash]
+mosquitto.exe -c mosquitto.conf -v
+\end{lstlisting}
+
+\subsection{Firmware}
+The ESP32 was programmed (via PlatformIO) to connect to Wi-Fi, connect to the MQTT broker, read the DHT11 sensor, and publish temperature and humidity values as separate topics every 5 seconds.
+
+\begin{lstlisting}[language=C++, caption={Baseline ESP32 MQTT publish sketch (Lab 2)}]
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include "DHT.h"
+
+#define DHTPIN 4
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+const char* ssid = "Benjamin";
+const char* password = "********";
+const char* mqtt_server = "172.20.10.10";
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+void setup_wifi() {
+  delay(100);
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500); Serial.print(".");
+  }
+  Serial.println("WiFi connected");
+}
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  setup_wifi();
+  client.setServer(mqtt_server, 1883);
+}
+
+void loop() {
+  if (!client.connected()) {
+    while (!client.connected()) {
+      String clientId = "ESP32Client-";
+      clientId += String(random(0xffff), HEX);
+      if (client.connect(clientId.c_str())) {
+        Serial.println("Connected to MQTT");
+      } else {
+        delay(2000);
+      }
+    }
+  }
+
+  float temp = dht.readTemperature();
+  float hum = dht.readHumidity();
+
+  char tempStr[8], humStr[8];
+  dtostrf(temp, 1, 2, tempStr);
+  dtostrf(hum, 1, 2, humStr);
+
+  client.publish("esp32/sensors/temperature", tempStr);
+  client.publish("esp32/sensors/humidity", humStr);
+  Serial.println("Published to MQTT");
+  delay(5000);
+}
+\end{lstlisting}
+
+\subsection{Results}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab2monitor.png}
+    \caption{Serial monitor output showing successful Wi-Fi connection and MQTT publishing.}
+    \label{fig:lab2serial}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab2explorer.png}
+    \caption{MQTT Explorer showing live \texttt{esp32/sensors/temperature} and \texttt{esp32/sensors/humidity} values.}
+    \label{fig:lab2explorer}
+\end{figure}
+
+\section{Lab Session 3: Real-Time Data Collection and Transmission Using MQTT}
+
+\subsection{Objectives}
+\begin{itemize}
+    \item Continuously acquire sensor data from multiple sensor types.
+    \item Transmit real-time data to the local MQTT broker.
+    \item Organize the MQTT topic hierarchy for structured multi-sensor data.
+    \item Package multiple readings into a single JSON payload.
+\end{itemize}
+
+\subsection{Circuit Setup}
+Two additional sensors were added to the existing DHT11 circuit: a Light Dependent Resistor (LDR) and an HC-SR04 ultrasonic distance sensor.
+
+\begin{itemize}
+    \item \textbf{DHT11}: DATA $\rightarrow$ GPIO4 (unchanged from Lab 2)
+    \item \textbf{LDR}: connected in a voltage-divider configuration between 3.3V and GND, with the junction read on GPIO34 (analog input) and a 10 k$\Omega$ resistor to GND
+    \item \textbf{HC-SR04}: VCC $\rightarrow$ 5V (VIN), GND $\rightarrow$ GND, TRIG $\rightarrow$ GPIO5, ECHO $\rightarrow$ GPIO18 through a resistive voltage divider (1 k$\Omega$ in series, 2 k$\Omega$ to GND) to step the 5V echo signal down to a safe $\approx$3.3V for the ESP32's GPIO
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{lab3setup.jpg}
+    \caption{Physical circuit setup: ESP32 with DHT11, LDR, and HC-SR04 sensors wired.}
+    \label{fig:lab3setup}
+\end{figure}
+
+\subsection{Firmware}
+The firmware was extended to read all three sensors, package the readings into a single JSON document using \texttt{ArduinoJson}, and publish the payload under one topic, \texttt{esp32/\textless student\_id\textgreater/data}, every 5 seconds.
+
+\begin{lstlisting}[language=C++, caption={ESP32 multi-sensor JSON publish sketch (Lab 3)}]
+#include <Arduino.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <DHT.h>
+#include <ArduinoJson.h>
+
+const char *ssid = "Benjamin";
+const char *password = "********";
+const char *mqtt_server = "172.20.10.10";
+const int mqtt_port = 1883;
+const char *mqtt_topic = "esp32/<student_id>/data";
+
+#define DHTPIN 14
+#define DHTTYPE DHT11
+#define LDR_PIN 34
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+
+DHT dht(DHTPIN, DHTTYPE);
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+unsigned long lastMsg = 0;
+const long interval = 5000;
+
+void setup_wifi() {
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print("."); }
+  Serial.println("WiFi connected");
+  Serial.println(WiFi.localIP());
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    String clientId = "ESP32Client-" + String(random(0xffff), HEX);
+    if (client.connect(clientId.c_str())) {
+      Serial.println("connected");
+    } else {
+      delay(5000);
+    }
+  }
+}
+
+float readUltrasonicDistance() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  long duration = pulseIn(ECHO_PIN, HIGH);
+  return duration * 0.034 / 2;
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LDR_PIN, INPUT);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+  dht.begin();
+  setup_wifi();
+  client.setServer(mqtt_server, mqtt_port);
+}
+
+void loop() {
+  if (!client.connected()) reconnect();
+  client.loop();
+
+  unsigned long now = millis();
+  if (now - lastMsg >= interval) {
+    lastMsg = now;
+
+    float h = dht.readHumidity();
+    float t = dht.readTemperature();
+    int ldrValue = analogRead(LDR_PIN);
+    float distance = readUltrasonicDistance();
+
+    if (isnan(h) || isnan(t)) {
+      Serial.println("Failed to read from DHT sensor!");
+      return;
+    }
+
+    StaticJsonDocument<200> doc;
+    doc["temperature"] = t;
+    doc["humidity"] = h;
+    doc["ldr"] = ldrValue;
+    doc["distance"] = distance;
+
+    char jsonString[256];
+    serializeJson(doc, jsonString);
+
+    Serial.print("Publishing message: ");
+    Serial.println(jsonString);
+    client.publish(mqtt_topic, jsonString);
+  }
+}
+\end{lstlisting}
+
+\subsection{Results}
+The firmware successfully published a structured JSON payload every five seconds. A representative sample of consecutive readings captured from the serial monitor is shown below.
+
+\begin{lstlisting}[caption={Sample of live publish output}]
+Publishing message: {"temperature":28,"humidity":71,"ldr":1786,"distance":0}
+Publishing message: {"temperature":27.6,"humidity":72,"ldr":1755,"distance":0}
+Publishing message: {"temperature":28,"humidity":72,"ldr":752,"distance":0}
+Publishing message: {"temperature":28,"humidity":70,"ldr":774,"distance":0}
+\end{lstlisting}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab3monitor.png}
+ 
+    \caption{PlatformIO serial monitor showing continuous JSON publishing.}
+    \label{fig:lab3serial}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab3explorer.png}
+    \caption{MQTT Explorer showing the live JSON payload under the \texttt{esp32/<student\_id>/data} topic.}
+    \label{fig:lab3explorer}
+\end{figure}
+
+\subsection{Discussion}
+Temperature, humidity, and LDR readings updated correctly and reflected real changes in ambient conditions (e.g. LDR values dropped when the sensor was shadowed). The ultrasonic sensor, however, consistently returned a distance of 0 cm. Since \texttt{pulseIn()} returns 0 when it times out waiting for the ECHO pin to go high, this points to a hardware-level fault rather than a firmware logic error — most likely an unreliable connection at the resistive voltage divider on the ECHO line, or insufficient power delivery to the HC-SR04's VCC pin. This is addressed further in Section~\ref{sec:improvements}.
+
+\section{Lab Session 4: Flask Web Server and MQTT Data Subscription}
+
+\subsection{Objectives}
+\begin{itemize}
+    \item Set up a Flask web server on the local machine.
+    \item Subscribe to the ESP32's MQTT topic from Python.
+    \item Receive and store real-time sensor data on the server.
+    \item Understand the integration between Python (Flask) and MQTT.
+\end{itemize}
+
+\subsection{Setup}
+The \texttt{paho-mqtt} and \texttt{flask} Python libraries were installed:
+\begin{lstlisting}[language=bash]
+pip install flask paho-mqtt
+\end{lstlisting}
+
+\subsection{Server Script}
+A Flask application, \texttt{mqtt\_server.py}, was written to connect to the same Mosquitto broker used by the ESP32, subscribe to the shared topic, and expose the most recent reading over HTTP.
+
+\begin{lstlisting}[language=Python, caption={mqtt\_server.py}]
+from flask import Flask, render_template, request
+import paho.mqtt.client as mqtt
+import json
+
+app = Flask(__name__)
+
+sensor_data = {}
+
+def on_connect(client, userdata, flags, rc):
+    print("Connected to MQTT Broker with code: " + str(rc))
+    client.subscribe("esp32/<student_id>/data")
+
+def on_message(client, userdata, msg):
+    global sensor_data
+    payload = msg.payload.decode()
+    print(f"Message received: {payload}")
+    try:
+        sensor_data = json.loads(payload)
+    except json.JSONDecodeError:
+        print("Invalid JSON received")
+
+client = mqtt.Client()
+client.on_connect = on_connect
+client.on_message = on_message
+
+client.connect("localhost", 1883, 60)
+client.loop_start()
+
+@app.route('/')
+def index():
+    return sensor_data
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)
+\end{lstlisting}
+
+\subsubsection*{How \texttt{on\_message()} works}
+The \texttt{on\_message()} callback is registered with the Paho MQTT client and is invoked automatically every time a new message arrives on a subscribed topic. It receives the raw MQTT message object \texttt{msg}, whose \texttt{payload} attribute holds the message body as bytes. The payload is decoded into a UTF-8 string and printed for logging, then parsed as JSON using \texttt{json.loads()}. If parsing succeeds, the global \texttt{sensor\_data} dictionary is overwritten with the newly received values, which is what the Flask \texttt{/} route returns on the next HTTP request. If the payload is not valid JSON (for example, if a message was corrupted in transit), a \texttt{JSONDecodeError} is caught and logged instead of crashing the server.
+
+\subsection{Results}
+\begin{lstlisting}[caption={Flask server startup and successful MQTT connection}]
+* Serving Flask app 'mqtt_server'
+Connected to MQTT Broker with code: 0
+* Debug mode: on
+* Running on http://127.0.0.1:5000
+Press CTRL+C to quit
+\end{lstlisting}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab4flask.png}
+    \caption{Flask terminal receiving live MQTT messages.}
+    \label{fig:lab4terminal}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{lab4browser.png}
+
+    \caption{Browser at \texttt{http://localhost:5000} displaying the live JSON sensor data.}
+    \label{fig:lab4browser}
+\end{figure}
+
+\section{Combined Troubleshooting Notes}
+Several practical issues were encountered and resolved across the three sessions:
+\begin{itemize}
+    \item \textbf{Enterprise Wi-Fi incompatibility:} the campus eduroam network uses WPA2-Enterprise authentication, which the ESP32 Arduino core does not support out of the box, and typically enforces client isolation that would have blocked the ESP32 from reaching the broker even if it could connect. A mobile phone hotspot was used instead.
+    \item \textbf{iPhone hotspot compatibility:} the ESP32 initially failed to connect to an iPhone hotspot until \emph{Maximize Compatibility} was enabled in the hotspot settings, which forces a more universally compatible 2.4GHz/WPA2 configuration.
+    \item \textbf{Mosquitto port conflict:} the broker failed to start with a socket-address-in-use error, traced to an already-running Mosquitto instance (a leftover \texttt{mosquitto.exe} process holding port 1883).
+    \item \textbf{COM port permission errors:} \texttt{pio device monitor} intermittently failed with a permission error caused by another serial monitor session already holding the port open.
+\end{itemize}
+
+\section{Suggestions for Improvement}
+\label{sec:improvements}
+\begin{itemize}
+    \item The Flask server currently returns raw JSON with no HTML formatting; a templated dashboard (using \texttt{render\_template}) would make the live data more presentable.
+    \item Sensor readings are not currently persisted; logging incoming MQTT messages to a lightweight database (e.g. SQLite) would allow historical trend analysis rather than only showing the latest reading.
+    \item The Paho MQTT client currently uses the deprecated Callback API version 1; migrating to the version 2 callback signature would remove the deprecation warning and future-proof the code.
+\end{itemize}
+
+\section{Code Repository}
+\label{sec:coderepo}
+The complete source code for this project --- ESP32 firmware for each lab session, the Mosquitto configuration, the Flask MQTT subscriber (\texttt{mqtt\_server.py}), and the \LaTeX{} source for both combined lab reports --- is hosted on GitHub:
+
+\begin{center}
+\url{https://github.com/faisalkassim/Instrumentation_lab}
+\end{center}
+
+The repository is organized by lab session, with each folder containing the corresponding \texttt{platformio.ini}, \texttt{main.cpp}, and any Python scripts used in that session. The \texttt{docs/} folder contains the \texttt{.tex} source files for this report and the Labs 5--6 report, so the exact document used to generate the submitted PDF is available alongside the code it describes.
+
+\section{Conclusion}
+Across the three sessions, a complete IoT telemetry pipeline was built and verified: an ESP32 reading three physical sensors, publishing structured JSON data over MQTT to a locally hosted Mosquitto broker, and a Flask web server subscribing to and displaying that data in real time. The exercise reinforced practical skills in embedded firmware development, MQTT publish/subscribe architecture, voltage-level protection for mixed-voltage sensors, and Python-based backend integration, while also surfacing real debugging scenarios (network compatibility, port conflicts, sensor wiring faults) typical of real-world IoT development.
+
+\end{document}

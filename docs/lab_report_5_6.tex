@@ -1,0 +1,525 @@
+\documentclass[12pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{svg}
+\usepackage{float}
+\usepackage{caption}
+
+% Visible placeholder box for photos not yet inserted.
+% Once you have the real image: delete the \photoplaceholder{...} line
+% and uncomment the \includegraphics line directly above it.
+\newcommand{\photoplaceholder}[1]{%
+  \fbox{\begin{minipage}{0.85\textwidth}
+    \centering \vspace{1.5cm}
+    \textit{[INSERT PHOTO HERE: #1]}
+    \vspace{1.5cm}
+  \end{minipage}}%
+}
+
+\definecolor{codebg}{rgb}{0.95,0.95,0.95}
+\definecolor{codegreen}{rgb}{0,0.5,0}
+\definecolor{codepurple}{rgb}{0.5,0,0.5}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+
+\lstdefinestyle{codestyle}{
+    backgroundcolor=\color{codebg},
+    commentstyle=\color{codegray},
+    keywordstyle=\color{blue},
+    stringstyle=\color{codegreen},
+    numberstyle=\tiny\color{codegray},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single
+}
+\lstset{style=codestyle}
+
+\title{\textbf{Combined Lab Report: Real-Time IoT Dashboard with MQTT and Dash} \\
+\large Lab Sessions 5 and 6}
+\author{GROUP 16 \\ Computer Engineering, KNUST}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report documents two linked laboratory sessions that build a real-time visualization layer on top of the MQTT-based IoT sensor pipeline developed in earlier sessions. Lab 5 introduces a Python Flask/Dash web dashboard that subscribes to the ESP32's MQTT topic and plots live sensor data using Plotly. Lab 6 is a final integration exercise that brings together every prior component (multi-sensor ESP32 firmware, the Mosquitto broker, and the Dash dashboard) into one complete system, extended with visual styling, a timestamp log, and data smoothing.
+\end{abstract}
+
+\noindent\textbf{A note on code presentation:} rather than including screenshots of our code editor, we chose to typeset all code directly in this report as formatted listings, since we found this format significantly more readable than photographs of a screen. The complete, runnable source code for every lab is available in our GitHub repository, linked in Section~\ref{sec:coderepo} below; we did not consider it necessary to additionally include code screenshots given that the repository link provides direct access to the actual files.
+
+\addcontentsline{toc}{section}{Group Members}
+\section*{Group Members}
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Name} & \textbf{Index Number} \\
+\midrule
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\textit{<name>} & \textit{<index number>} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+Building on the MQTT publish/subscribe pipeline established in Labs 2 through 4, this pair of sessions adds a real-time visualization layer. The Internet of Things (IoT) architecture used throughout this project follows a standard pattern: an ESP32 microcontroller acts as an edge device, reading physical sensors and publishing structured readings to a locally hosted MQTT broker (Mosquitto). Lab 5 introduces a Python-based subscriber that consumes this data and renders it as live, auto-updating graphs in a browser using Plotly Dash. Lab 6 treats this as the final integration point, combining every previous component into a single working system and polishing the dashboard for presentation.
+
+\section{Lab Session 5: Web Dashboard for Real-Time Sensor Data Visualization Using Plotly/Dash}
+
+\subsection{Objectives}
+\begin{itemize}
+    \item Build a real-time web dashboard using Python and Dash (Plotly).
+    \item Subscribe to MQTT topics within a Flask-Dash integration.
+    \item Plot live sensor data (temperature, humidity, light, and distance).
+    \item Update graphs dynamically without refreshing the page.
+\end{itemize}
+
+\subsection{Theory}
+Dash is a Python framework built on top of Flask, Plotly.js, and React, used for building analytical web applications entirely in Python. A Dash app defines a \textbf{layout} (the HTML structure of the page, built using Python objects such as \texttt{html.Div} and \texttt{dcc.Graph}) and one or more \textbf{callbacks} (Python functions that regenerate part of the layout in response to an input, such as a timer). The \texttt{dcc.Interval} component is used to trigger a callback at a fixed interval (every 5 seconds in this project), allowing the graphs to refresh automatically without the browser reloading the page. Combined with an MQTT client running in a background thread, this allows live sensor data to flow continuously from the ESP32 into the browser.
+
+\subsection{Setup}
+The required Python libraries were installed alongside the ones already used in Lab 4:
+\begin{lstlisting}[language=bash]
+pip install dash plotly flask paho-mqtt
+\end{lstlisting}
+
+\subsection{Dashboard Script (Initial Version)}
+A new script, \texttt{realtime\_dashboard.py}, was created. It reuses the same MQTT connection pattern as Lab 4's \texttt{mqtt\_server.py}, but instead of exposing raw JSON over a Flask route, it feeds incoming readings into fixed-length buffers (\texttt{collections.deque}) and redraws four Plotly line charts on every timer tick.
+
+\begin{lstlisting}[language=Python, caption={Initial real-time dashboard (Lab 5)}]
+import dash
+from dash import dcc, html
+from dash.dependencies import Input, Output
+import plotly.graph_objs as go
+import paho.mqtt.client as mqtt
+import json
+from collections import deque
+
+temperature_data = deque(maxlen=20)
+humidity_data = deque(maxlen=20)
+light_data = deque(maxlen=20)
+distance_data = deque(maxlen=20)
+time_data = deque(maxlen=20)
+
+def on_connect(client, userdata, flags, rc):
+    print("Connected to MQTT Broker with code: " + str(rc))
+    client.subscribe("esp32/<student_id>/data")
+
+def on_message(client, userdata, msg):
+    global temperature_data, humidity_data, light_data, distance_data, time_data
+    payload = json.loads(msg.payload.decode())
+    temperature_data.append(payload.get("temperature"))
+    humidity_data.append(payload.get("humidity"))
+    light_data.append(payload.get("Light"))
+    distance_data.append(payload.get("distance"))
+    time_data.append(len(time_data) + 1)
+
+mqtt_client = mqtt.Client()
+mqtt_client.on_connect = on_connect
+mqtt_client.on_message = on_message
+mqtt_client.connect("localhost", 1883, 60)
+mqtt_client.loop_start()
+
+app = dash.Dash(__name__)
+app.title = "Real-Time Sensor Dashboard"
+
+app.layout = html.Div([
+    html.H2("ESP32 Real-Time Sensor Dashboard"),
+    dcc.Interval(id='interval-component', interval=5000, n_intervals=0),
+    dcc.Graph(id='temp-graph'),
+    dcc.Graph(id='humidity-graph'),
+    dcc.Graph(id='light-graph'),
+    dcc.Graph(id='distance-graph'),
+])
+
+@app.callback(
+    [Output('temp-graph', 'figure'), Output('humidity-graph', 'figure'),
+     Output('light-graph', 'figure'), Output('distance-graph', 'figure')],
+    [Input('interval-component', 'n_intervals')]
+)
+def update_graphs(n):
+    fig1 = go.Figure(data=[go.Scatter(y=list(temperature_data), x=list(time_data), mode='lines+markers')])
+    fig1.update_layout(title='Temperature (°C)', xaxis_title='Time', yaxis_title='°C')
+
+    fig2 = go.Figure(data=[go.Scatter(y=list(humidity_data), x=list(time_data), mode='lines+markers')])
+    fig2.update_layout(title='Humidity (%)', xaxis_title='Time', yaxis_title='%')
+
+    fig3 = go.Figure(data=[go.Scatter(y=list(light_data), x=list(time_data), mode='lines+markers')])
+    fig3.update_layout(title='Light Intensity', xaxis_title='Time', yaxis_title='Analog Value')
+
+    fig4 = go.Figure(data=[go.Scatter(y=list(distance_data), x=list(time_data), mode='lines+markers')])
+    fig4.update_layout(title='Distance (cm)', xaxis_title='Time', yaxis_title='cm')
+
+    return fig1, fig2, fig3, fig4
+
+if __name__ == '__main__':
+    app.run(debug=True)
+\end{lstlisting}
+
+\subsection{Results}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\textwidth]{initial_dash.png}
+    \caption{Live dashboard at \texttt{http://127.0.0.1:8050/} showing all four sensor graphs updating in real time.}
+    \label{fig:lab5dashboard}
+\end{figure}
+
+\subsection{Data Flow: ESP32 $\rightarrow$ MQTT $\rightarrow$ Python $\rightarrow$ Plotly}
+The end-to-end data path for a single reading is as follows:
+\begin{enumerate}
+    \item The ESP32 reads all four sensors and serializes them into a single JSON payload.
+    \item The payload is published over MQTT to the topic \texttt{esp32/\textless student\_id\textgreater/data} on the local Mosquitto broker.
+    \item The Python \texttt{paho-mqtt} client, running inside the Dash process via \texttt{loop\_start()}, receives the message asynchronously in its \texttt{on\_message()} callback and appends each field to its corresponding buffer.
+    \item Every 5 seconds, Dash's \texttt{dcc.Interval} component fires, triggering the \texttt{update\_graphs()} callback, which reads the current contents of each buffer and rebuilds four Plotly \texttt{Figure} objects.
+    \item Dash pushes the updated figures to the browser over its internal WebSocket/AJAX layer, so the graphs refresh in place without a full page reload.
+\end{enumerate}
+
+\subsection{Challenges Encountered}
+\begin{itemize}
+    \item \textbf{Dash API change:} the lab handout's sample code used \texttt{app.run\_server(debug=True)}, which raises an \texttt{ObsoleteAttributeException} on the installed Dash version (4.4.1), since Dash 3.0 removed \texttt{run\_server} in favor of \texttt{app.run}. The script was updated accordingly.
+    \item \textbf{JSON key mismatch:} the dashboard initially read \texttt{payload.get("ldr")} for the light sensor, but the ESP32 firmware's JSON key had changed to \texttt{"Light"} during earlier debugging, leaving the Light Intensity graph empty until the key name was corrected to match exactly.
+\end{itemize}
+
+\section{Lab Session 6: Final Mini Project --- Full System Integration with Local Dashboard}
+
+\subsection{Objectives}
+\begin{itemize}
+    \item Integrate all previously learned concepts into one complete system.
+    \item Collect data from multiple sensors using the ESP32.
+    \item Publish sensor readings to a local MQTT broker.
+    \item Build a local Flask-Dash server to visualize data in real time.
+    \item Document and present the complete solution.
+\end{itemize}
+
+\subsection{System Overview}
+This session did not introduce new hardware or a new firmware architecture; instead, it integrated every component built across Labs 2 through 5 into a single, cohesive, and presentable system:
+\begin{itemize}
+    \item \textbf{ESP32 firmware} --- unchanged from Lab 3, reading DHT11 (temperature/humidity), LDR (light), and HC-SR04 (distance), and publishing a combined JSON payload every 5 seconds.
+    \item \textbf{Mosquitto broker} --- running locally, unchanged in configuration from Lab 2.
+    \item \textbf{Dash dashboard} --- the Lab 5 script, extended with visual styling, a timestamp log, and data smoothing, described below.
+\end{itemize}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\textwidth]{setup.jpg}
+    \caption{Final integrated circuit: ESP32 with DHT11, LDR, and HC-SR04 all connected.}
+    \label{fig:lab6circuit}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includesvg[width=0.75\textwidth]{circuit_schematic.svg}
+    \caption{Wiring reference diagram showing the exact pin assignments used: DHT11 on GPIO4, LDR on GPIO34 (10k$\Omega$ divider), and HC-SR04 on GPIO5/GPIO18 (1k$\Omega$/2k$\Omega$ echo divider).}
+    \label{fig:schematic}
+\end{figure}
+
+\subsection{Sensor Descriptions and Circuit Diagram}
+\label{sec:sensordesc}
+
+\subsubsection*{DHT11 (Temperature and Humidity)}
+The DHT11 is a low-cost digital sensor that measures ambient temperature (0--50\,$^{\circ}$C, $\pm 2\,^{\circ}$C accuracy) and relative humidity (20--90\%RH, $\pm 5\%$ accuracy). It communicates over a single proprietary digital line, read here using the Arduino \texttt{DHT} library. Wiring: VCC $\rightarrow$ 3.3V, GND $\rightarrow$ GND, DATA $\rightarrow$ GPIO4.
+
+\subsubsection*{LDR (Light Dependent Resistor)}
+The LDR is a photoresistor whose resistance decreases as incident light increases. Since the ESP32's ADC reads voltage rather than resistance directly, the LDR is wired in a voltage-divider configuration: 3.3V $\rightarrow$ LDR $\rightarrow$ junction (read on GPIO34, analog input) $\rightarrow$ 10\,k$\Omega$ resistor $\rightarrow$ GND. As ambient light increases, the LDR's resistance drops, raising the voltage at the junction and producing a higher analog reading.
+
+\subsubsection*{HC-SR04 (Ultrasonic Distance Sensor)}
+The HC-SR04 measures distance by emitting a 40\,kHz ultrasonic pulse from its TRIG pin and timing how long the echo takes to return on its ECHO pin. Distance is computed as $d = \frac{duration \times 0.034}{2}$~cm, dividing by two to account for the round trip. Wiring: VCC $\rightarrow$ 5V (VIN), GND $\rightarrow$ GND, TRIG $\rightarrow$ GPIO5 (direct, no divider needed since it is an ESP32 output). ECHO $\rightarrow$ GPIO18 through a resistive voltage divider (1\,k$\Omega$ in series, 2\,k$\Omega$ to GND), which steps the sensor's 5V echo signal down to a safe $\approx$3.3V for the ESP32's 3.3V-only GPIO input.
+
+The combined wiring for all three sensors is shown in the photograph in Figure~\ref{fig:lab6circuit} and the corresponding reference diagram in Figure~\ref{fig:schematic} above.
+
+\subsection{Arduino Firmware}
+The ESP32 firmware (unchanged from Lab 3) reads all three sensors and publishes a single JSON payload every 5 seconds:
+
+\begin{lstlisting}[language=C++, caption={ESP32 multi-sensor firmware (reused from Lab 3)}]
+#include <Arduino.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
+#include <DHT.h>
+#include <ArduinoJson.h>
+
+const char *ssid = "Benjamin";
+const char *password = "********";
+const char *mqtt_server = "172.20.10.10";
+const int mqtt_port = 1883;
+const char *mqtt_topic = "esp32/<student_id>/data";
+
+#define DHTPIN 4
+#define DHTTYPE DHT11
+#define LDR_PIN 34
+#define TRIG_PIN 5
+#define ECHO_PIN 18
+
+DHT dht(DHTPIN, DHTTYPE);
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+unsigned long lastMsg = 0;
+const long interval = 5000;
+
+float readUltrasonicDistance() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+  long duration = pulseIn(ECHO_PIN, HIGH);
+  return duration * 0.034 / 2;
+}
+
+void loop() {
+  if (!client.connected()) reconnect();
+  client.loop();
+
+  unsigned long now = millis();
+  if (now - lastMsg >= interval) {
+    lastMsg = now;
+
+    float h = dht.readHumidity();
+    float t = dht.readTemperature();
+    int ldrValue = analogRead(LDR_PIN);
+    float distance = readUltrasonicDistance();
+
+    StaticJsonDocument<200> doc;
+    doc["temperature"] = t;
+    doc["humidity"] = h;
+    doc["Light"] = ldrValue;
+    doc["distance"] = distance;
+
+    char jsonString[256];
+    serializeJson(doc, jsonString);
+    client.publish(mqtt_topic, jsonString);
+  }
+}
+\end{lstlisting}
+
+\subsubsection*{How the firmware works}
+The \texttt{loop()} function checks the MQTT connection on every pass and reconnects if it has dropped. Every 5 seconds (governed by the \texttt{millis()}-based \texttt{interval} timer, chosen over \texttt{delay()} so the MQTT client can still process incoming traffic between readings), it reads the DHT11 for temperature and humidity, takes an analog reading from the LDR, and calls \texttt{readUltrasonicDistance()}. That function pulses the HC-SR04's TRIG pin for 10 microseconds to fire an ultrasonic burst, then uses \texttt{pulseIn()} to measure how long the ECHO pin stays HIGH while waiting for the reflected pulse. Multiplying that duration by the speed of sound (0.034\,cm/$\mu$s) and dividing by two (round trip) yields the distance in centimeters. All four readings are packed into a single JSON object using \texttt{ArduinoJson} and published as one MQTT message, keeping the payload compact and avoiding the four-separate-topics approach used in Lab 2.
+
+\subsection{Dashboard Enhancements}
+Three enhancements were added to the Lab 5 dashboard, as required by the lab handout:
+
+\subsubsection*{1. Visual styling}
+A dark header banner, a light grey page background, per-graph accent colors, and a 2$\times$2 card-based grid layout (white rounded panels with drop shadows) were added in place of the plain stacked layout from Lab 5.
+
+\subsubsection*{2. Timestamp log}
+The X-axis, which originally counted messages (1, 2, 3, ...), was replaced with real wall-clock timestamps generated via \texttt{datetime.now().strftime("\%H:\%M:\%S")}. Each incoming message is also printed to the terminal with its timestamp, producing a running log of exactly when each reading arrived.
+
+\subsubsection*{3. Data smoothing}
+A simple moving-average function was applied to the noisier signals (Light Intensity and Distance) to reduce visual jitter caused by normal sensor noise, without introducing significant lag:
+
+\begin{lstlisting}[language=Python, caption={Moving average smoothing function}]
+def moving_average(data, window=3):
+    data = list(data)
+    if len(data) < window:
+        return data
+    return [
+        sum(data[max(0, i - window + 1):i + 1]) / len(data[max(0, i - window + 1):i + 1])
+        for i in range(len(data))
+    ]
+\end{lstlisting}
+
+\noindent Note on customization: the update speed (5-second interval, set by \texttt{dcc.Interval}) was kept consistent with the ESP32's own 5-second publish rate, since reducing it further would not reveal new data --- only the visual styling (colors, layout) and the smoothing behavior were treated as tunable customizations for this lab.
+
+\subsection{Final Integrated Dashboard Script}
+\begin{lstlisting}[language=Python, caption={Final styled, smoothed, timestamped dashboard (Lab 6)}]
+import dash
+from dash import dcc, html
+from dash.dependencies import Input, Output
+import plotly.graph_objs as go
+import paho.mqtt.client as mqtt
+import json
+from collections import deque
+from datetime import datetime
+
+temperature_data = deque(maxlen=20)
+humidity_data = deque(maxlen=20)
+light_data = deque(maxlen=20)
+distance_data = deque(maxlen=20)
+time_data = deque(maxlen=20)
+
+def moving_average(data, window=3):
+    data = list(data)
+    if len(data) < window:
+        return data
+    return [
+        sum(data[max(0, i - window + 1):i + 1]) / len(data[max(0, i - window + 1):i + 1])
+        for i in range(len(data))
+    ]
+
+def on_connect(client, userdata, flags, rc):
+    print("Connected to MQTT Broker with code: " + str(rc))
+    client.subscribe("esp32/<student_id>/data")
+
+def on_message(client, userdata, msg):
+    global temperature_data, humidity_data, light_data, distance_data, time_data
+    payload = json.loads(msg.payload.decode())
+    temperature_data.append(payload.get("temperature"))
+    humidity_data.append(payload.get("humidity"))
+    light_data.append(payload.get("Light"))
+    distance_data.append(payload.get("distance"))
+    now = datetime.now().strftime("%H:%M:%S")
+    time_data.append(now)
+    print(f"[{now}] Received: {payload}")
+
+mqtt_client = mqtt.Client()
+mqtt_client.on_connect = on_connect
+mqtt_client.on_message = on_message
+mqtt_client.connect("localhost", 1883, 60)
+mqtt_client.loop_start()
+
+app = dash.Dash(__name__)
+app.title = "Real-Time Sensor Dashboard"
+
+CARD_STYLE = {
+    'backgroundColor': 'white', 'borderRadius': '10px',
+    'padding': '15px', 'boxShadow': '0 2px 8px rgba(0,0,0,0.08)'
+}
+
+app.layout = html.Div(style={
+    'fontFamily': "'Segoe UI', Arial, sans-serif",
+    'backgroundColor': '#eef1f5', 'minHeight': '100vh'
+}, children=[
+    html.Div(style={'backgroundColor': '#2c3e50', 'padding': '25px 40px', 'color': 'white'}, children=[
+        html.H2("ESP32 Real-Time Sensor Dashboard", style={'margin': '0'}),
+        html.P("Live temperature, humidity, light, and distance readings",
+               style={'margin': '5px 0 0 0', 'color': '#bdc3c7', 'fontSize': '14px'})
+    ]),
+    dcc.Interval(id='interval-component', interval=5000, n_intervals=0),
+    html.Div(style={'display': 'grid', 'gridTemplateColumns': '1fr 1fr',
+                     'gap': '20px', 'padding': '30px 40px'}, children=[
+        html.Div(style=CARD_STYLE, children=[dcc.Graph(id='temp-graph')]),
+        html.Div(style=CARD_STYLE, children=[dcc.Graph(id='humidity-graph')]),
+        html.Div(style=CARD_STYLE, children=[dcc.Graph(id='light-graph')]),
+        html.Div(style=CARD_STYLE, children=[dcc.Graph(id='distance-graph')]),
+    ])
+])
+
+@app.callback(
+    [Output('temp-graph', 'figure'), Output('humidity-graph', 'figure'),
+     Output('light-graph', 'figure'), Output('distance-graph', 'figure')],
+    [Input('interval-component', 'n_intervals')]
+)
+def update_graphs(n):
+    common_margin = dict(t=40, b=30, l=40, r=20)
+
+    fig1 = go.Figure(data=[go.Scatter(y=list(temperature_data), x=list(time_data),
+                                       mode='lines+markers', line=dict(color='#e74c3c'))])
+    fig1.update_layout(title='Temperature (°C)', xaxis_title='Time', yaxis_title='°C',
+                        plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
+
+    fig2 = go.Figure(data=[go.Scatter(y=list(humidity_data), x=list(time_data),
+                                       mode='lines+markers', line=dict(color='#3498db'))])
+    fig2.update_layout(title='Humidity (%)', xaxis_title='Time', yaxis_title='%',
+                        plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
+
+    fig3 = go.Figure(data=[go.Scatter(y=moving_average(light_data), x=list(time_data),
+                                       mode='lines+markers', line=dict(color='#f39c12'))])
+    fig3.update_layout(title='Light Intensity (smoothed)', xaxis_title='Time', yaxis_title='Analog Value',
+                        plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
+
+    fig4 = go.Figure(data=[go.Scatter(y=moving_average(distance_data), x=list(time_data),
+                                       mode='lines+markers', line=dict(color='#2ecc71'))])
+    fig4.update_layout(title='Distance (cm, smoothed)', xaxis_title='Time', yaxis_title='cm',
+                        plot_bgcolor='#ffffff', paper_bgcolor='white', margin=common_margin)
+
+    return fig1, fig2, fig3, fig4
+
+if __name__ == '__main__':
+    app.run(debug=True)
+\end{lstlisting}
+
+\subsection{Results}
+The final dashboard was captured as four individual screenshots, one per plotted quantity, each showing the styled card layout with real timestamps on the X-axis.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{temp.png}
+    \caption{Final Temperature graph: styled card, real timestamps on the X-axis.}
+    \label{fig:lab6temp}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{humidity.png}
+    \caption{Final Humidity graph: styled card, real timestamps on the X-axis.}
+    \label{fig:lab6humidity}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{light.png}
+    \caption{Final Light Intensity graph, showing the moving-average smoothed line.}
+    \label{fig:lab6light}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{distance.png}
+
+    \caption{Final Distance graph, showing the moving-average smoothed line.}
+    \label{fig:lab6distance}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{serial_monitor.png}
+    \caption{Serial monitor output confirming the ESP32 is reading all four sensors and publishing to the MQTT broker.}
+    \label{fig:lab6serial}
+\end{figure}
+
+\subsection{Demonstration}
+The completed system was demonstrated by: connecting the ESP32 with all four sensors, running the Arduino/PlatformIO sketch to show live MQTT publishing in the serial monitor, running the Dash application to show the four graphs updating in real time, and walking through the code structure --- the MQTT callback logic, the moving-average smoothing function, and the dashboard layout.
+
+\section{Combined Discussion}
+
+\subsection{Graph Readability}
+Switching the X-axis from a plain message counter to real wall-clock timestamps made it possible to correlate a spike or drop in a graph with an actual moment in time, which is essential for any meaningful analysis of the data. The moving-average smoothing noticeably reduced visual jitter on the Light Intensity and Distance graphs, both of which are more sensitive to environmental noise (ambient light flicker and minor ultrasonic echo variation, respectively) than the DHT11's temperature and humidity readings. A trade-off worth noting: a larger smoothing window (tested at \texttt{window=5}) reduces jitter further but introduces a small lag between a real change in the environment and its reflection on the graph, so the window size is a readability-versus-responsiveness trade-off rather than a free improvement.
+
+\subsection{Lessons Learned}
+\begin{itemize}
+    \item Library APIs change between versions; always verify sample code against the actually-installed version rather than assuming a handout's syntax is current (the \texttt{app.run\_server} $\rightarrow$ \texttt{app.run} change in Dash 3.0 being a direct example).
+    \item Consistency of naming (e.g. a JSON key such as \texttt{"ldr"} vs \texttt{"Light"}) between the firmware and every downstream consumer (Flask server, Dash dashboard) is critical --- a silent mismatch does not crash anything, it simply produces empty data with no error message, which is harder to debug than an outright failure.
+    \item Rebuilding a breadboard circuit from scratch is a common source of subtle faults, particularly broken or split ground paths that are easy to overlook since every point still "looks like" GND.
+\end{itemize}
+
+\section{Suggestions for Improvement}
+\begin{itemize}
+    \item Persist incoming readings to a lightweight database (e.g. SQLite) so historical data survives a dashboard restart, rather than only holding the last 20 readings in memory.
+    \item Add threshold-based visual alerts (e.g. a colored banner) when a reading crosses a defined safe range, turning the dashboard from a passive display into a basic monitoring tool.
+    \item Expose the smoothing window and refresh interval as adjustable controls on the dashboard itself (e.g. a \texttt{dcc.Slider}) rather than hard-coded constants in the script.
+\end{itemize}
+
+\section{Code Repository}
+\label{sec:coderepo}
+The complete source code for this project --- ESP32 firmware for every lab session, the Mosquitto configuration, both Python dashboard scripts (\texttt{mqtt\_server.py} from Lab 4 and \texttt{realtime\_dashboard.py} from Labs 5--6), and the \LaTeX{} source for both combined lab reports --- is hosted on GitHub:
+
+\begin{center}
+\url{https://github.com/faisalkassim/Instrumentation_lab}
+\end{center}
+
+The repository is organized by lab session, with each folder containing the corresponding \texttt{platformio.ini}, \texttt{main.cpp}, and any Python scripts used in that session. The \texttt{docs/} folder contains the \texttt{.tex} source files for this report and the Labs 2--4 report, so the exact document used to generate the submitted PDF is available alongside the code it describes.
+
+\section{Conclusion}
+Labs 5 and 6 completed the IoT pipeline built across this project: a browser-based, auto-refreshing dashboard now sits on top of the ESP32-to-MQTT foundation from earlier sessions, giving a real-time, styled, and readable view of all four sensors. The final system --- multi-sensor firmware, a local MQTT broker, and a polished Dash dashboard --- represents a complete, working IoT monitoring solution built entirely from first principles across the six lab sessions.
+
+\end{document}
